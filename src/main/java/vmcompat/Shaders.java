@@ -121,7 +121,9 @@ public final class Shaders {
         GL20.glLinkProgram(program);
         if(!packed&&GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0&&Packing.canLower(sources)){
             String error=GL20.glGetProgramInfoLog(program).toLowerCase(Locale.ROOT);
-            if(error.contains("sampler")||error.contains("texture")){boolean retry=false;try{dumpLink(program,"first",sources,error);Map<Integer,String> lowered=Packing.lower(program,sources,VERTICES);recompile(lowered);GL20.glLinkProgram(program);retry=GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0;if(retry){String log=GL20.glGetProgramInfoLog(program);Log.info("Partial packing link retry: "+log);dumpLink(program,"partial",lowered,log);}}catch(IllegalStateException partialFailure){Log.info("Partial packing compile retry: "+partialFailure.getMessage());retry=true;}if(retry){recompile(Packing.lowerAll(program,sources,VERTICES));GL20.glLinkProgram(program);}}
+            if(error.contains("sampler")||error.contains("texture")){boolean linked=false;dumpLink(program,"first",sources,error);
+                for(int recipe=0;recipe<Packing.RECIPES&&!linked;recipe++)try{Map<Integer,String> lowered=Packing.lower(program,sources,VERTICES,recipe);recompile(lowered);GL20.glLinkProgram(program);linked=GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)!=0;if(!linked){String log=GL20.glGetProgramInfoLog(program);Log.info("Partial packing link retry "+recipe+": "+log);dumpLink(program,"partial"+recipe,lowered,log);}}catch(IllegalStateException partialFailure){Log.info("Partial packing compile retry "+recipe+": "+partialFailure.getMessage());}
+                if(!linked){recompile(Packing.lowerAll(program,sources,VERTICES));GL20.glLinkProgram(program);}}
         }
         if(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0)sources=LightingSamplerFallback.retry(program,sources,VERTICES,Shaders::recompile);
         if(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0){Log.info("Shader link failed: "+GL20.glGetProgramInfoLog(program));dumpLink(program,"final",sources,GL20.glGetProgramInfoLog(program));return;}

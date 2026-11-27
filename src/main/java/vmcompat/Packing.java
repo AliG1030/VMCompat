@@ -47,7 +47,15 @@ public final class Packing {
             && source.contains("vec3 lightShare(");
     }
     public static Map<Integer,String> lower(int program,Map<Integer,String> sources,Map<Integer,Boolean> vertices){
-        return lower(program,sources,vertices,Boolean.parseBoolean(Options.value("packingArrayOnly","true")));
+        return lower(program,sources,vertices,0);
+    }
+    /** Recipes tried in order while the link still exceeds the sampler limit. 0: the qualified recipe. 1: also the two small windscreen flow charts.
+     *  2: every plain sampler2D except the images that are too large or rewritten every frame. Each one leaves the large relief images native. */
+    static final int RECIPES=3;
+    private static final Set<String> FLOW=Set.of("uFlowCar","uFlowPull"),KEPT_NATIVE=Set.of("uRelief","uReliefWater","uGlassScene","uTexture","uAtlases","uTextures");
+    private static final ThreadLocal<Integer> RECIPE=ThreadLocal.withInitial(()->0);
+    public static Map<Integer,String> lower(int program,Map<Integer,String> sources,Map<Integer,Boolean> vertices,int recipe){
+        RECIPE.set(recipe);try{return lower(program,sources,vertices,Boolean.parseBoolean(Options.value("packingArrayOnly","true")));}finally{RECIPE.set(0);}
     }
     public static Map<Integer,String> lowerAll(int program,Map<Integer,String> sources,Map<Integer,Boolean> vertices){
         return lower(program,sources,vertices,false);
@@ -74,6 +82,8 @@ public final class Packing {
                         &&!(NativeSamplers.ENABLED&&(name.equals("uAtlases")||name.equals("uTextures"))))selected.add(name);
                     if(Set.of("uTreeAtlas","uWeatherNoise","uWeatherMap","uSnowGrid","uTop","uSide","uShellMask").contains(name)
                         ||NativeSamplers.ENABLED&&Set.of("uRustMap","uZones","uLamps","uDamage1Overlay","uDamage1Shell","uDamage2Overlay","uDamage2Shell","uNoiseTex").contains(name))selected.add(name);
+                    if(RECIPE.get()>=1&&FLOW.contains(name))selected.add(name);
+                    if(RECIPE.get()>=2&&d.group(2)==null&&!KEPT_NATIVE.contains(name))selected.add(name);
                 }
             }
         }
@@ -262,7 +272,7 @@ public final class Packing {
                     if(levels.isEmpty())throw new IllegalStateException("Packed image has no storage: "+texture);
                 }layouts.put(key,List.copyOf(levels));sizes.put(key,size);active=Math.addExact(active,size);
             }
-            if(active>CACHE_MAX){plan.oversized=true;String reason="Packing active working set "+active+" exceeds per-program limit "+CACHE_MAX+"; this program's draws are skipped, no quality reduction or allocation attempted";failure=reason;Log.info(reason);for(var e:sizes.entrySet()){List<Level> l=layouts.get(e.getKey());Level top=l.get(0);Log.info("Packing oversized image: texture="+e.getKey().texture()+" "+top.width+"x"+top.height+" mips="+l.size()+" bytes="+e.getValue()+(top.depth?" depth":"")+(top.bytes?" byte-exact":""));}throw new Oversized(reason);}
+            if(active>CACHE_MAX){plan.oversized=true;String reason="Packing active working set "+active+" exceeds per-program limit "+CACHE_MAX+"; this program's draws are skipped, no quality reduction or allocation attempted";Log.info(reason);for(var e:sizes.entrySet()){List<Level> l=layouts.get(e.getKey());Level top=l.get(0);Log.info("Packing oversized image: texture="+e.getKey().texture()+" "+top.width+"x"+top.height+" mips="+l.size()+" bytes="+e.getValue()+(top.depth?" depth":"")+(top.bytes?" byte-exact":""));}throw new Oversized(reason);}
             long extra=plan.tables==null?0:plan.tables.extraBytes();
             plan.cacheLimit=Math.max(CACHE_TARGET,active+extra);Set<Key> pinned=layouts.keySet();
             // Allocation is CPU bookkeeping only. If pinned regions fragment the
