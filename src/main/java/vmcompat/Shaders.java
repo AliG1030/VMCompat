@@ -69,8 +69,26 @@ public final class Shaders {
                 source=source.replace("gl_FragColor","vmcompatFragment").replaceFirst("void\\s+main\\s*\\(","void vmcompatMain(");
                 source+="\nvoid main(){vmcompatMain();float a=vmcompatFragment.a;int f=int(vmcompatAlpha.x);float r=vmcompatAlpha.y;bool pass=f==519||(f==513&&a<r)||(f==514&&a==r)||(f==515&&a<=r)||(f==516&&a>r)||(f==517&&a!=r)||(f==518&&a>=r);if(!pass)discard;}\n";
             }
-        }
+        }else source=compatibility(source,vertex);
         return insertDeclarations(source,declarations);
+    }
+    private static final Pattern COMPATIBILITY=Pattern.compile("\\b(?:texture(?:1D|2D|3D|Cube)(?:Lod|Proj|Grad|GradARB|ProjLod)?|texelFetch[123]D|shadow2D(?:Lod|Proj)?|gl_FragData|gl_FragColor)\\b");
+    /** Viewpoint hands Minecraft shader packs over in compatibility-profile GLSL, which a macOS core context rejects. Only sources that use those names are touched. */
+    static String compatibility(String source,boolean vertex){
+        if(!COMPATIBILITY.matcher(source).find())return source;
+        source=source.replaceAll("(?m)^\\s*#extension\\s+GL_ARB_(?:shader_texture_lod|uniform_buffer_object|explicit_attrib_location|shading_language_packing|texture_gather|gpu_shader5)\\s*:[^\\n]*", "");
+        StringBuilder d=new StringBuilder();
+        for(String[] m:new String[][]{{"texture1D","texture"},{"texture2D","texture"},{"texture3D","texture"},{"textureCube","texture"},{"texture1DLod","textureLod"},{"texture2DLod","textureLod"},{"texture3DLod","textureLod"},{"textureCubeLod","textureLod"},{"texture2DProj","textureProj"},{"texture2DProjLod","textureProjLod"},{"texture2DGrad","textureGrad"},{"texture2DGradARB","textureGrad"},{"textureCubeGradARB","textureGrad"},{"texelFetch1D","texelFetch"},{"texelFetch2D","texelFetch"},{"texelFetch3D","texelFetch"}})
+            if(Pattern.compile("\\b"+m[0]+"\\b").matcher(source).find())d.append("#ifndef ").append(m[0]).append("\n#define ").append(m[0]).append(' ').append(m[1]).append("\n#endif\n");
+        if(Pattern.compile("\\bshadow2D\\b").matcher(source).find())d.append("#ifndef shadow2D\n#define shadow2D(s,p) vec4(texture(s,p))\n#endif\n");
+        if(Pattern.compile("\\bshadow2DLod\\b").matcher(source).find())d.append("#ifndef shadow2DLod\n#define shadow2DLod(s,p,l) vec4(textureLod(s,p,l))\n#endif\n");
+        if(Pattern.compile("\\bshadow2DProj\\b").matcher(source).find())d.append("#ifndef shadow2DProj\n#define shadow2DProj(s,p) vec4(textureProj(s,p))\n#endif\n");
+        source=source.replaceAll("\\battribute\\b","in").replaceAll("\\bvarying\\b",vertex?"out":"in");
+        if(!vertex&&Pattern.compile("\\bgl_Frag(?:Data|Color)\\b").matcher(source).find()){
+            d.append("layout(location=0) out vec4 vmcompatFragData[8];\n");
+            source=source.replaceAll("\\bgl_FragData\\b","vmcompatFragData").replaceAll("\\bgl_FragColor\\b","vmcompatFragData[0]");
+        }
+        return insertDeclarations(source,d.toString());
     }
     static String insertDeclarations(String source,String declarations){int version=source.indexOf("#version"),newline=source.indexOf('\n',version);Matcher extensions=Pattern.compile("(?m)^\\s*#extension[^\\n]*\\n").matcher(source);while(extensions.find())newline=Math.max(newline,extensions.end()-1);if(newline<0)return source+"\n"+declarations;return source.substring(0,newline+1)+declarations+source.substring(newline+1);}
     public static void glAttachShader(int program,int shader){GEOMETRY.put(program,GEOMETRY.getOrDefault(program,false)||GL20.glGetShaderi(shader,GL20.GL_SHADER_TYPE)==GL32.GL_GEOMETRY_SHADER);ATTACHED.computeIfAbsent(program,k->new ArrayList<>()).add(shader);GL20.glAttachShader(program,shader);}
