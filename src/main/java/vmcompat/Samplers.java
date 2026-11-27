@@ -75,7 +75,7 @@ public final class Samplers {
     static void beforeDraw(int program){
         State s=state();Input[] inputs=s.programs.get(program);if(inputs==null||!java.util.Objects.equals(s.revisions.get(program),ContextResources.programRevision(program))){linked(program);inputs=s.programs.get(program);}
         for(Input in:inputs){int t=slot(in.target),tex=s.texture(in.logical,t);if(tex==0)tex=dummy(s,in.target,in.type);int p=in.physical;if(s.live[p][t]!=tex){GL13.glActiveTexture(GL13.GL_TEXTURE0+p);GL11.glBindTexture(in.target,tex);Counters.add(Counters.Key.SAMPLER_BINDS,1);s.live[p][t]=tex;}if(s.liveSampler[p]!=s.sampler[in.logical]){GL33.glBindSampler(p,s.sampler[in.logical]);Counters.add(Counters.Key.SAMPLER_BINDS,1);s.liveSampler[p]=s.sampler[in.logical];}}
-        Packing.beforeDraw(program);glActiveTexture(GL13.GL_TEXTURE0+s.active);
+        try{Packing.beforeDraw(program);}catch(Packing.Oversized skipped){Draws.skip=true;}glActiveTexture(GL13.GL_TEXTURE0+s.active);
     }
     private static int dummy(State s,int target,int type){Integer cached=s.dummy.get(type);if(cached!=null)return cached;int tex=Textures.glGenTextures();GL13.glActiveTexture(GL13.GL_TEXTURE0+s.scratch);GL11.glBindTexture(target,tex);Counters.add(Counters.Key.SAMPLER_BINDS,1);s.live[s.scratch][slot(target)]=tex;
         boolean signed=type>=36297&&type<=36304,unsigned=type>=36305&&type<=36312,shadow=type==35682||type==35684||type==36292||type==36293;

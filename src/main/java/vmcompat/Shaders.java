@@ -92,6 +92,14 @@ public final class Shaders {
     }
     static String insertDeclarations(String source,String declarations){int version=source.indexOf("#version"),newline=source.indexOf('\n',version);Matcher extensions=Pattern.compile("(?m)^\\s*#extension[^\\n]*\\n").matcher(source);while(extensions.find())newline=Math.max(newline,extensions.end()-1);if(newline<0)return source+"\n"+declarations;return source.substring(0,newline+1)+declarations+source.substring(newline+1);}
     public static void glAttachShader(int program,int shader){GEOMETRY.put(program,GEOMETRY.getOrDefault(program,false)||GL20.glGetShaderi(shader,GL20.GL_SHADER_TYPE)==GL32.GL_GEOMETRY_SHADER);ATTACHED.computeIfAbsent(program,k->new ArrayList<>()).add(shader);GL20.glAttachShader(program,shader);}
+    /** With shaderErrorDumps=true, keeps the sources of a program whose link failed, one file per stage. */
+    private static void dumpLink(int program,String step,Map<Integer,String> sources,String log){
+        try{if(!Boolean.parseBoolean(Options.value("shaderErrorDumps","false")))return;
+            Path dir=Log.ROOT.resolve("shader-failures");Files.createDirectories(dir);String base="link-"+program+"-"+step;
+            Files.writeString(dir.resolve(base+".log"),log);
+            for(var e:sources.entrySet())Files.writeString(dir.resolve(base+(VERTICES.getOrDefault(e.getKey(),true)?"-vertex-":"-fragment-")+e.getKey()+".glsl"),e.getValue());
+        }catch(Exception e){Log.failure("save link diagnostics",e);}
+    }
     public static void glCompileShader(int shader){
         GL20.glCompileShader(shader);
         if(GL20.glGetShaderi(shader,GL20.GL_COMPILE_STATUS)==0){
@@ -113,10 +121,10 @@ public final class Shaders {
         GL20.glLinkProgram(program);
         if(!packed&&GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0&&Packing.canLower(sources)){
             String error=GL20.glGetProgramInfoLog(program).toLowerCase(Locale.ROOT);
-            if(error.contains("sampler")||error.contains("texture")){boolean retry=false;try{recompile(Packing.lower(program,sources,VERTICES));GL20.glLinkProgram(program);retry=GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0;if(retry)Log.info("Partial packing link retry: "+GL20.glGetProgramInfoLog(program));}catch(IllegalStateException partialFailure){Log.info("Partial packing compile retry: "+partialFailure.getMessage());retry=true;}if(retry){recompile(Packing.lowerAll(program,sources,VERTICES));GL20.glLinkProgram(program);}}
+            if(error.contains("sampler")||error.contains("texture")){boolean retry=false;try{dumpLink(program,"first",sources,error);Map<Integer,String> lowered=Packing.lower(program,sources,VERTICES);recompile(lowered);GL20.glLinkProgram(program);retry=GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0;if(retry){String log=GL20.glGetProgramInfoLog(program);Log.info("Partial packing link retry: "+log);dumpLink(program,"partial",lowered,log);}}catch(IllegalStateException partialFailure){Log.info("Partial packing compile retry: "+partialFailure.getMessage());retry=true;}if(retry){recompile(Packing.lowerAll(program,sources,VERTICES));GL20.glLinkProgram(program);}}
         }
         if(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0)sources=LightingSamplerFallback.retry(program,sources,VERTICES,Shaders::recompile);
-        if(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0){Log.info("Shader link failed: "+GL20.glGetProgramInfoLog(program));return;}
+        if(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS)==0){Log.info("Shader link failed: "+GL20.glGetProgramInfoLog(program));dumpLink(program,"final",sources,GL20.glGetProgramInfoLog(program));return;}
         
         String fragment=sources.entrySet().stream().filter(e->!VERTICES.getOrDefault(e.getKey(),true)).map(Map.Entry::getValue).reduce("",(a,b)->a+b);
         if(!fragment.isEmpty())FRAGMENTS.put(program,fragment);

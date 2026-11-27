@@ -21,7 +21,10 @@ public final class Packing {
         public Plan remove(Object key){return CONTEXT_PLANS.get().remove(key);}
     };
     static final class Slot {String name;int unit;boolean active=true;Slot(String n){name=n;}}
+    /** The textures a packed program samples do not fit the per-program cache. The draw is dropped; nothing else is disturbed. */
+    static final class Oversized extends IllegalStateException{Oversized(String m){super(m);}}
     static final class Plan {
+        boolean oversized;
         final List<Slot> slots=new ArrayList<>();final Map<String,Integer> indices=new LinkedHashMap<>();
         boolean lighting;int buffer,texture,readFramebuffer,imageLocation=-2,boundBuffer;long fingerprint=Long.MIN_VALUE,lastBytes,capacity,cursor,reportedCapacity,revision;IntBuffer metadata;FloatBuffer depthScratch;UploadSlot[] staging;UploadSlot depthStage;int nextStage;final ContextResources.Identity context=ContextResources.current();final Map<Key,Resident> images=new LinkedHashMap<>(16,.75f,true);long cacheLimit;final TreeMap<Long,Long> free=new TreeMap<>();
         PackedTables tables;
@@ -126,7 +129,7 @@ public final class Packing {
         if(p.readFramebuffer!=0)GL30.glDeleteFramebuffers(p.readFramebuffer);
     }
     public static void beforeDraw(int program){
-        Plan plan=PLANS.get(program);if(plan==null){Long revision=PACKED_GROUPS.getOrDefault(ContextResources.group(),Map.of()).get(program);if(revision!=null&&revision==ContextResources.programRevision(program))throw stop("Packed shader execution in a second shared context is unqualified; rendering stopped");return;}if(plan.revision!=ContextResources.programRevision(program))throw stop("Packed shader relinked outside its owning context; restart required");if(failure!=null)throw new IllegalStateException(failure);if(!plan.context.equals(ContextResources.current()))throw stop("Packing program belongs to another context");Samplers.State bindings=Samplers.state();
+        Plan plan=PLANS.get(program);if(plan!=null&&plan.oversized)throw new Oversized("oversized");if(plan==null){Long revision=PACKED_GROUPS.getOrDefault(ContextResources.group(),Map.of()).get(program);if(revision!=null&&revision==ContextResources.programRevision(program))throw stop("Packed shader execution in a second shared context is unqualified; rendering stopped");return;}if(plan.revision!=ContextResources.programRevision(program))throw stop("Packed shader relinked outside its owning context; restart required");if(failure!=null)throw new IllegalStateException(failure);if(!plan.context.equals(ContextResources.current()))throw stop("Packing program belongs to another context");Samplers.State bindings=Samplers.state();
         ContextResources.Group group=plan.context.group();
         PackedSampling sampling=PackedSampling.current(group);
         PackedTables tables=plan.tables;
@@ -259,7 +262,7 @@ public final class Packing {
                     if(levels.isEmpty())throw new IllegalStateException("Packed image has no storage: "+texture);
                 }layouts.put(key,List.copyOf(levels));sizes.put(key,size);active=Math.addExact(active,size);
             }
-            if(active>CACHE_MAX)throw stop("Packing active working set "+active+" exceeds per-program limit "+CACHE_MAX+"; no quality reduction or allocation attempted");
+            if(active>CACHE_MAX){plan.oversized=true;String reason="Packing active working set "+active+" exceeds per-program limit "+CACHE_MAX+"; this program's draws are skipped, no quality reduction or allocation attempted";failure=reason;Log.info(reason);for(var e:sizes.entrySet()){List<Level> l=layouts.get(e.getKey());Level top=l.get(0);Log.info("Packing oversized image: texture="+e.getKey().texture()+" "+top.width+"x"+top.height+" mips="+l.size()+" bytes="+e.getValue()+(top.depth?" depth":"")+(top.bytes?" byte-exact":""));}throw new Oversized(reason);}
             long extra=plan.tables==null?0:plan.tables.extraBytes();
             plan.cacheLimit=Math.max(CACHE_TARGET,active+extra);Set<Key> pinned=layouts.keySet();
             // Allocation is CPU bookkeeping only. If pinned regions fragment the
