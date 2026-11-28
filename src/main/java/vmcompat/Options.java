@@ -14,6 +14,8 @@ public final class Options {
     public static final boolean RANGE_CPU=flag("rangeCpuUpload"),INSTANCE_GROUPS=flag("instanceGroups"),CONTEXT_FAST=Boolean.parseBoolean(value("contextFastPath","false"));
     public static final boolean SINGLE_INSTANCE=Boolean.parseBoolean(value("singleInstanceDraw","false"));
     /** Experiment: issue consecutive single-instance indirect rows that share a base instance as one glMultiDrawElementsBaseVertex. */
+    /** Diagnostic: describe every indirect batch (layout of its instanced attributes, uniqueness of base vertices) in the log. */
+    public static final boolean BATCH_SURVEY=Boolean.parseBoolean(value("batchSurvey","false"));
     public static final boolean MERGE_RUNS=Boolean.parseBoolean(value("mergeRuns","false"));
     private static boolean farFlag(String key){String v=value(key,key.equals("farMaskCache")?"true":"false");if(!v.equals("true")&&!v.equals("false"))throw new IllegalArgumentException(key+" requires true/false");return Boolean.parseBoolean(v);}
     public static final boolean FAR_MASK=farFlag("farMaskCache"),FAR_BATCH=farFlag("farShellBatch");

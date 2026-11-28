@@ -91,6 +91,24 @@ public final class Draws{
     public static void glDrawElementsInstanced(int mode,int count,int type,long at,int instances){glDrawElementsInstancedBaseVertex(mode,count,type,at,instances,0);}
     public static void glDrawElementsInstancedBaseVertex(int mode,int count,int type,long at,int instances,int base){if(Opaque.direct())return;int p=prepare();try{elements(mode,count,type,at,instances,base);}finally{finish(p,mode);}}
     public static void glDrawArraysInstancedBaseInstance(int mode,int first,int count,int instances,int base){if(Opaque.direct())return;int p=prepare();try(InstanceBatch batch=new InstanceBatch()){batch.set(base,0);arrays(mode,first,count,instances);}finally{finish(p,mode);}}
+    private static final class Survey{long calls,rows,single,multiInstance,duplicateBaseVertex,unsortedBaseVertex,sharedBase,indexCount;int maxRows;String pass="";}
+    private static final Map<String,Survey> SURVEYS=new HashMap<>();private static long surveyLogged;
+    /** One line per distinct program and instanced layout: what a merged draw would have to reproduce. */
+    private static void survey(InstanceBatch batch,int mode,int type,ByteBuffer data,int count,int step,boolean indexed){
+        StringBuilder key=new StringBuilder("program=").append(batch.program).append(" mode=").append(mode).append(indexed?" indexed type="+type:" arrays").append(" drawId=").append(batch.fixed!=null&&batch.fixed.draw>=0).append(" baseUniform=").append(batch.fixed!=null&&batch.fixed.base>=0).append(" instanced=[");
+        for(Instanced a:batch.attributes)key.append(a.index).append(':').append(a.attribute.size).append('x').append(a.attribute.type).append(a.attribute.integer?"i":a.attribute.normalized?"n":"").append("@buf").append(a.binding.buffer).append('+').append(a.binding.offset+a.attribute.relative).append("/stride").append(a.binding.stride).append("/div").append(a.binding.divisor).append(' ');
+        key.append(']');
+        Survey s=SURVEYS.computeIfAbsent(key.toString(),k->new Survey());s.calls++;s.maxRows=Math.max(s.maxRows,count);
+        if(s.pass.isEmpty())for(StackTraceElement e:Thread.currentThread().getStackTrace())if(e.getClassName().startsWith("viewpoint.render.")&&e.getClassName().endsWith("Pass")){s.pass=e.getClassName().substring(17)+"."+e.getMethodName();break;}
+        Set<Integer> vertices=new HashSet<>(),bases=new HashSet<>();int last=Integer.MIN_VALUE;
+        for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;s.rows++;s.indexCount+=n;if(instances==1)s.single++;else s.multiInstance++;
+            int baseVertex=indexed?data.getInt(at+12):data.getInt(at+8),base=data.getInt(at+(indexed?16:12));
+            if(!vertices.add(baseVertex))s.duplicateBaseVertex++;if(baseVertex<last)s.unsortedBaseVertex++;last=baseVertex;if(!bases.add(base))s.sharedBase++;}
+        long now=System.nanoTime();if(surveyLogged==0)surveyLogged=now;
+        if(now-surveyLogged>30_000_000_000L){surveyLogged=now;
+            SURVEYS.entrySet().stream().sorted((x,y)->Long.compare(y.getValue().rows,x.getValue().rows)).limit(16).forEach(e->{Survey v=e.getValue();Log.info("Batch survey: pass="+v.pass+" calls="+v.calls+" rows="+v.rows+" maxRows="+v.maxRows+" single="+v.single+" multiInstance="+v.multiInstance+" duplicateBaseVertex="+v.duplicateBaseVertex+" unsortedBaseVertex="+v.unsortedBaseVertex+" sharedBase="+v.sharedBase+" indices/row="+(v.indexCount/Math.max(1,v.rows))+" "+e.getKey());});
+            SURVEYS.clear();}
+    }
     private static final class Run{
         java.nio.IntBuffer counts,bases;org.lwjgl.PointerBuffer offsets;int length,base,row,capacity;
         void reset(int rows){if(rows>capacity){capacity=Math.max(rows,capacity*2);counts=org.lwjgl.BufferUtils.createIntBuffer(capacity);bases=org.lwjgl.BufferUtils.createIntBuffer(capacity);offsets=org.lwjgl.BufferUtils.createPointerBuffer(capacity);}clear();}
@@ -116,6 +134,7 @@ public final class Draws{
         ByteBuffer data=Buffers.commands(GL40.GL_DRAW_INDIRECT_BUFFER,offset,Math.addExact(Math.multiplyExact(count-1,step),row));
         int issued=0;int p=prepare();if(Opaque.capture(mode,data,count,stride,indexed)){finish(p,mode);return;}Counters.add(Counters.Key.BATCHES,1);try(InstanceBatch batch=new InstanceBatch()){
             // A run is a stretch of consecutive single-instance rows with one base instance. The program must not read the draw id, which a merged call cannot vary.
+            if(Options.BATCH_SURVEY)survey(batch,mode,type,data,count,step,indexed);
             boolean merge=Options.MERGE_RUNS&&indexed&&mode!=GL11.GL_QUADS&&batch.fixed!=null&&batch.fixed.draw<0;Run run=merge?RUNS.get():null;if(run!=null)run.reset(count);
             for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;issued++;int first=data.getInt(at+8),base=data.getInt(at+(indexed?16:12));
                 if(merge&&instances==1){if(run.length>0&&run.base!=base)flush(run,batch,mode,type);if(run.length==0){run.base=base;run.row=i;}run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),data.getInt(at+12));continue;}
