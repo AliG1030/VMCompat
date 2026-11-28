@@ -52,6 +52,7 @@ public final class Telemetry {
         if(OFF)return;
         State s=STATES.get();long dt,id;
         synchronized(LOCK){dt=lastNano==0?0:Math.max(0,now-lastNano);lastNano=now;frameAt=now;if(dt>0)INTERVALS[(int)(count++%INTERVALS.length)]=dt;id=count;}
+        StackSampler.frame(s.passes!=null);
         if(FULL&&armedAt==0&&(!Options.RECORD_FROM_VIEWPOINT||s.passes!=null))armedAt=now;
         if(FULL&&armedAt!=0&&!ReleaseLogs.capped&&dt>0&&!QUEUE.offer(new Row(id,epoch,dt,swapNs,s.passes,s.draws,s.meshDraws,s.readNs,s.readBytes,s.reads,s.rangeNs,s.rangeBytes,s.rangeCopies,s.indirectRows,s.issued,Counters.take(),s.snapshotId,s.snapshotCount)))dropped++;
         s.snapshotCount=0;s.passes=null;s.draws=s.meshDraws=0;s.readNs=s.readBytes=s.reads=s.rangeNs=s.rangeBytes=s.rangeCopies=s.indirectRows=s.issued=0;
