@@ -110,6 +110,42 @@ public final class Draws{
             SURVEYS.entrySet().stream().sorted((x,y)->Long.compare(y.getValue().rows,x.getValue().rows)).limit(40).forEach(e->{Survey v=e.getValue();Log.info("Batch survey: pass="+v.pass+" calls="+v.calls+" rows="+v.rows+" maxRows="+v.maxRows+" single="+v.single+" multiInstance="+v.multiInstance+" duplicateBaseVertex="+v.duplicateBaseVertex+" unsortedBaseVertex="+v.unsortedBaseVertex+" sharedBase="+v.sharedBase+" indices/row="+(v.indexCount/Math.max(1,v.rows))+" "+e.getKey());});
             SURVEYS.clear();}
     }
+    private static final Map<Long,int[]> MERGE_LOCATIONS=new HashMap<>();
+    private static final long[] lookupStats=new long[8];private static long lookupLogged;
+    private static int refuse(int reason){lookupStats[reason]++;return -1;}
+    /** Issues the whole batch as multi-draws when each row is one instance, the only instanced attribute is one int, the base vertices are distinct and the ints are known on the CPU. Returns the rows issued, or -1 to leave the batch to the per-row path. */
+    private static int lookup(InstanceBatch batch,int mode,int type,ByteBuffer data,int count,int step){
+        long started=System.nanoTime();
+        if(started-lookupLogged>20_000_000_000L){if(lookupLogged!=0)Log.info("Merge lookup: calls="+lookupStats[0]+" rows="+lookupStats[1]+" native="+lookupStats[2]+" ns/row="+(lookupStats[3]/Math.max(1,lookupStats[1]))+" refused: layout="+lookupStats[4]+" instances="+lookupStats[5]+" unknownIds="+lookupStats[6]+" duplicateVertex="+lookupStats[7]);lookupLogged=started;Arrays.fill(lookupStats,0);}
+        if(count<2||batch.fixed==null||batch.fixed.draw>=0||batch.fixed.base>=0||batch.attributes.length!=1)return refuse(4);
+        Instanced a=batch.attributes[0];if(a.attribute.size!=1||a.attribute.type!=GL11.GL_INT||!a.attribute.integer||a.binding.divisor!=1||a.binding.advance!=4)return refuse(4);
+        int[] where=MERGE_LOCATIONS.computeIfAbsent(((long)batch.program<<32)^ContextResources.programRevision(batch.program),k->new int[]{GL20.glGetUniformLocation(batch.program,"vmMergeCount"),GL20.glGetUniformLocation(batch.program,"vmMergeRows[0]")});
+        if(where[0]<0||where[1]<0)return refuse(4);
+        int rows=0,low=Integer.MAX_VALUE,high=Integer.MIN_VALUE;
+        for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;if(instances!=1)return refuse(5);int base=data.getInt(at+16);if(base<0)return refuse(5);low=Math.min(low,base);high=Math.max(high,base);rows++;}
+        if(rows<2)return refuse(4);
+        long span=((long)high-low+1)*4;if(span>1<<20)return refuse(6);
+        ByteBuffer ids=Buffers.known(a.binding.buffer,a.binding.offset+a.attribute.relative+(long)low*4,(int)span);if(ids==null)return refuse(6);
+        Run run=RUNS.get();run.reset(Math.min(rows,Shaders.MERGE_ROWS));long[] keys=new long[Shaders.MERGE_ROWS];java.nio.IntBuffer table=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MERGE_ROWS*2);
+        // First pass over every chunk: nothing is drawn unless all of them have distinct base vertices.
+        for(int pass=0;pass<2;pass++){int filled=0;
+            for(int i=0;i<=count;i++){
+                boolean row=false;int n=0,first=0,baseVertex=0,base=0;
+                if(i<count){int at=i*step;n=data.getInt(at);row=n!=0&&data.getInt(at+4)!=0;if(row){first=data.getInt(at+8);baseVertex=data.getInt(at+12);base=data.getInt(at+16);}}
+                if(row){if(baseVertex<0)return refuse(7);keys[filled++]=((long)baseVertex<<32)|(ids.getInt((base-low)*4)&0xffffffffL);if(pass==1)run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),baseVertex);}
+                if(filled==Shaders.MERGE_ROWS||i==count&&filled>0){
+                    Arrays.sort(keys,0,filled);for(int k=1;k<filled;k++)if(keys[k]>>>32==keys[k-1]>>>32)return refuse(7);
+                    if(pass==1){table.clear();for(int k=0;k<filled;k++){table.put((int)(keys[k]>>>32)).put((int)keys[k]);}table.flip();
+                        GL20.glUniform2iv(where[1],table);GL20.glUniform1i(where[0],filled);
+                        Counters.add(Counters.Key.LOGICAL_DRAWS,filled);Counters.add(Counters.Key.ROWS_SINGLE,filled);long at=Counters.now();
+                        try{if(!skip){HangTrace.draw(mode,filled,1);Counters.add(Counters.Key.NATIVE_DRAWS,1);PassTiming.nativeDraw();run.counts.flip();run.bases.flip();run.offsets.flip();GL32.glMultiDrawElementsBaseVertex(mode,run.counts,type,run.offsets,run.bases);}}
+                        finally{HangTrace.step("native-return");Counters.elapsed(Counters.Key.DRAW_SUBMIT_NS,at);PassTiming.submit(at);run.clear();lookupStats[2]++;}}
+                    filled=0;}
+            }
+        }
+        GL20.glUniform1i(where[0],0);
+        lookupStats[0]++;lookupStats[1]+=rows;lookupStats[3]+=System.nanoTime()-started;return rows;
+    }
     private static final class Run{
         java.nio.IntBuffer counts,bases;org.lwjgl.PointerBuffer offsets;int length,base,row,capacity;
         void reset(int rows){if(rows>capacity){capacity=Math.max(rows,capacity*2);counts=org.lwjgl.BufferUtils.createIntBuffer(capacity);bases=org.lwjgl.BufferUtils.createIntBuffer(capacity);offsets=org.lwjgl.BufferUtils.createPointerBuffer(capacity);}clear();}
@@ -136,6 +172,7 @@ public final class Draws{
         int issued=0;int p=prepare();if(Opaque.capture(mode,data,count,stride,indexed)){finish(p,mode);return;}Counters.add(Counters.Key.BATCHES,1);try(InstanceBatch batch=new InstanceBatch()){
             // A run is a stretch of consecutive single-instance rows with one base instance. The program must not read the draw id, which a merged call cannot vary.
             if(Options.BATCH_SURVEY)survey(batch,mode,type,data,count,step,indexed);
+            int merged=Options.MERGE_LOOKUP&&indexed&&mode!=GL11.GL_QUADS?lookup(batch,mode,type,data,count,step):-1;if(merged>=0){issued=merged;return;}
             boolean merge=Options.MERGE_RUNS&&indexed&&mode!=GL11.GL_QUADS&&batch.fixed!=null&&batch.fixed.draw<0;Run run=merge?RUNS.get():null;if(run!=null)run.reset(count);
             for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;issued++;int first=data.getInt(at+8),base=data.getInt(at+(indexed?16:12));
                 if(merge&&instances==1){if(run.length>0&&run.base!=base)flush(run,batch,mode,type);if(run.length==0){run.base=base;run.row=i;}run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),data.getInt(at+12));continue;}

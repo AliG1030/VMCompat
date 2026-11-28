@@ -118,6 +118,11 @@ public final class Buffers {
         if(size>OBJECT_LIMIT||!Options.COMMAND_RANGES&&o.size>OBJECT_LIMIT)return COMMAND_MISS_SIZE;
         return o.cpu==null&&o.segments.isEmpty()?COMMAND_MISS_NO_COPY:COMMAND_MISS_INVALID;
     }
+    /** A copy of part of a buffer, only when every byte is known from writes seen here. Never reads back from the GPU. */
+    static ByteBuffer known(int id,long offset,int size){
+        if(id==0||size<=0||!Options.MIRROR||!ContextResources.group().trusted)return null;
+        Shared s=shared();synchronized(s){ByteBuffer bytes=owned(s,object(s,id),offset,size);if(bytes==null)return null;ByteBuffer copy=ByteBuffer.allocate(size).order(ByteOrder.nativeOrder());copy.put(bytes).flip();return copy;}
+    }
     public static ByteBuffer commands(int target,long offset,int size){
         int id=bound(target);if(id==0)return MemoryUtil.memByteBuffer(offset,size).order(ByteOrder.nativeOrder());
         Shared s=shared();ObjectState observed;long observedVersion,observedStorage;synchronized(s){ObjectState o=object(s,id);observed=o;observedVersion=o.version;observedStorage=o.storage;if(Options.MIRROR&&ContextResources.group().trusted){ByteBuffer known=owned(s,o,offset,size);if(known!=null){s.mirrors.get(o);Counters.add(MIRROR_HITS,1);Counters.add(MIRROR_BYTES,size);ByteBuffer copy=scratch(size);copy.put(known).flip();gauge(s);return copy;}}Counters.Key why=miss(o,offset,size,ContextResources.group().trusted);Counters.add(why,1);CommandMisses.record(o.name,o.generation,o.size,offset,size,o.writer,why.name());gauge(s);}

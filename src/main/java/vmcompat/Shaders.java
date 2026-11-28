@@ -69,8 +69,17 @@ public final class Shaders {
                 source=source.replace("gl_FragColor","vmcompatFragment").replaceFirst("void\\s+main\\s*\\(","void vmcompatMain(");
                 source+="\nvoid main(){vmcompatMain();float a=vmcompatFragment.a;int f=int(vmcompatAlpha.x);float r=vmcompatAlpha.y;bool pass=f==519||(f==513&&a<r)||(f==514&&a==r)||(f==515&&a<=r)||(f==516&&a>r)||(f==517&&a!=r)||(f==518&&a>=r);if(!pass)discard;}\n";
             }
-        }else source=compatibility(source,vertex);
+        }else{source=compatibility(source,vertex);if(vertex&&Options.MERGE_LOOKUP)source=mergeLookup(source);}
         return insertDeclarations(source,declarations);
+    }
+    static final int MERGE_ROWS=192;
+    private static final Pattern MERGE_ATTRIBUTE=Pattern.compile("(?m)^([ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+int\\s+aDraw\\s*;)"),MERGE_MAIN=Pattern.compile("void\\s+main\\s*\\(\\s*(?:void)?\\s*\\)\\s*\\{");
+    /** Lets one multi-draw stand for many single-instance rows: with vmMergeCount set, aDraw comes from the row that owns gl_VertexID instead of the instanced attribute. With vmMergeCount 0 the shader behaves as written. */
+    static String mergeLookup(String source){
+        Matcher attribute=MERGE_ATTRIBUTE.matcher(source);if(!attribute.find()||source.contains("vmMergeCount"))return source;
+        Matcher main=MERGE_MAIN.matcher(source);if(!main.find(attribute.end()))return source;
+        String helper="\nuniform int vmMergeCount;\nuniform ivec2 vmMergeRows["+MERGE_ROWS+"];\nint vmMergeDraw;\nvoid vmMergeResolve(){\n  if(vmMergeCount<=0){vmMergeDraw=aDraw;return;}\n  int lo=0,hi=vmMergeCount-1;\n  for(int i=0;i<8;i++){int mid=(lo+hi+1)>>1;if(vmMergeRows[mid].x<=gl_VertexID)lo=mid;else hi=mid-1;}\n  vmMergeDraw=vmMergeRows[lo].y;\n}\n#define aDraw vmMergeDraw\n";
+        return source.substring(0,attribute.end())+helper+source.substring(attribute.end(),main.end())+"vmMergeResolve();"+source.substring(main.end());
     }
     private static final Pattern COMPATIBILITY=Pattern.compile("\\b(?:texture(?:1D|2D|3D|Cube)(?:Lod|Proj|Grad|GradARB|ProjLod)?|texelFetch[123]D|shadow2D(?:Lod|Proj)?|gl_FragData|gl_FragColor)\\b");
     /** Viewpoint hands Minecraft shader packs over in compatibility-profile GLSL, which a macOS core context rejects. Only sources that use those names are touched. */
