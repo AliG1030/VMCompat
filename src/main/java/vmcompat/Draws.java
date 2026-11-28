@@ -110,6 +110,52 @@ public final class Draws{
             SURVEYS.entrySet().stream().sorted((x,y)->Long.compare(y.getValue().rows,x.getValue().rows)).limit(40).forEach(e->{Survey v=e.getValue();Log.info("Batch survey: pass="+v.pass+" calls="+v.calls+" rows="+v.rows+" maxRows="+v.maxRows+" single="+v.single+" multiInstance="+v.multiInstance+" duplicateBaseVertex="+v.duplicateBaseVertex+" unsortedBaseVertex="+v.unsortedBaseVertex+" sharedBase="+v.sharedBase+" indices/row="+(v.indexCount/Math.max(1,v.rows))+" "+e.getKey());});
             SURVEYS.clear();}
     }
+    // Render thread only.
+    private static final long[] LOOKUP_KEYS=new long[Shaders.MERGE_ROWS];private static final java.nio.IntBuffer LOOKUP_TABLE=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MERGE_ROWS*2);
+    private static final Map<Long,int[]> MESH_LOCATIONS=new HashMap<>();
+    private static final long[] MESH_SORT=new long[Shaders.MESH_ROWS];private static final int[] MESH_BASES=new int[Shaders.MESH_ROWS];
+    private static final java.nio.IntBuffer MESH_KEYS=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MESH_ROWS),MESH_FIRSTS=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MESH_ROWS),MESH_COUNTS=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MESH_ROWS);
+    private static final java.nio.FloatBuffer MESH_DATA=org.lwjgl.BufferUtils.createFloatBuffer(Shaders.MESH_ROWS*12);
+    private static final long[] meshStats=new long[8];private static long meshLogged;
+    private static int refuseMesh(int reason){meshStats[reason]++;return -1;}
+    /** The surface batches: every row is one instance and takes aMesh, aMeshFade and aMeshBelow from one 48-byte record. Issued as multi-draws of up to 64 rows when the records are known on the CPU and the rows start at distinct vertices. Returns the rows issued, or -1. */
+    private static int lookupMesh(InstanceBatch batch,int mode,int type,ByteBuffer data,int count,int step,boolean indexed){
+        long started=System.nanoTime();
+        if(started-meshLogged>20_000_000_000L){if(meshLogged!=0)Log.info("Merge mesh: calls="+meshStats[0]+" rows="+meshStats[1]+" native="+meshStats[2]+" ns/row="+(meshStats[3]/Math.max(1,meshStats[1]))+" refused: layout="+meshStats[4]+" instances="+meshStats[5]+" unknownRecords="+meshStats[6]+" duplicateVertex="+meshStats[7]);meshLogged=started;Arrays.fill(meshStats,0);}
+        if(count<2||batch.fixed==null||batch.fixed.draw>=0||batch.fixed.base>=0||batch.attributes.length!=3)return refuseMesh(4);
+        Binding binding=batch.attributes[0].binding;if(binding.divisor!=1||binding.advance!=48)return refuseMesh(4);
+        for(int k=0;k<3;k++){Instanced a=batch.attributes[k];if(a.binding.buffer!=binding.buffer||a.binding.offset!=binding.offset||a.binding.advance!=48||a.binding.divisor!=1||a.attribute.size!=4||a.attribute.type!=GL11.GL_FLOAT||a.attribute.integer||a.attribute.relative!=k*16)return refuseMesh(4);}
+        int[] where=MESH_LOCATIONS.computeIfAbsent(((long)batch.program<<32)^ContextResources.programRevision(batch.program),k->new int[]{GL20.glGetUniformLocation(batch.program,"vmMeshCount"),GL20.glGetUniformLocation(batch.program,"vmMeshKeys[0]"),GL20.glGetUniformLocation(batch.program,"vmMeshData[0]")});
+        if(where[0]<0||where[1]<0||where[2]<0)return refuseMesh(4);
+        int baseAt=indexed?16:12,rows=0,low=Integer.MAX_VALUE,high=Integer.MIN_VALUE;
+        for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;if(instances!=1)return refuseMesh(5);int base=data.getInt(at+baseAt);if(base<0)return refuseMesh(5);low=Math.min(low,base);high=Math.max(high,base);rows++;}
+        if(rows<2)return refuseMesh(4);
+        long span=((long)high-low+1)*48;if(span>1<<20)return refuseMesh(6);
+        ByteBuffer records=Buffers.known(binding.buffer,binding.offset+(long)low*48,(int)span);if(records==null)return refuseMesh(6);
+        Run run=indexed?RUNS.get():null;if(run!=null)run.reset(Math.min(rows,Shaders.MESH_ROWS));
+        for(int pass=0;pass<2;pass++){int filled=0;if(run!=null)run.clear();MESH_FIRSTS.clear();MESH_COUNTS.clear();
+            for(int i=0;i<=count;i++){
+                boolean row=false;int n=0,first=0,key=0,base=0;
+                if(i<count){int at=i*step;n=data.getInt(at);row=n!=0&&data.getInt(at+4)!=0;if(row){first=data.getInt(at+8);key=indexed?data.getInt(at+12):first;base=data.getInt(at+baseAt);}}
+                if(row){if(key<0)return refuseMesh(7);MESH_SORT[filled]=((long)key<<32)|filled;MESH_BASES[filled]=base;filled++;
+                    if(pass==1){if(run!=null)run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),key);else{MESH_FIRSTS.put(first);MESH_COUNTS.put(n);}}}
+                if(filled==Shaders.MESH_ROWS||i==count&&filled>0){
+                    Arrays.sort(MESH_SORT,0,filled);for(int k=1;k<filled;k++)if(MESH_SORT[k]>>>32==MESH_SORT[k-1]>>>32)return refuseMesh(7);
+                    if(pass==1){MESH_KEYS.clear();MESH_DATA.clear();
+                        for(int k=0;k<filled;k++){MESH_KEYS.put((int)(MESH_SORT[k]>>>32));int from=(MESH_BASES[(int)MESH_SORT[k]]-low)*48;for(int f=0;f<12;f++)MESH_DATA.put(records.getFloat(from+f*4));}
+                        MESH_KEYS.flip();MESH_DATA.flip();
+                        GL20.glUniform1iv(where[1],MESH_KEYS);GL20.glUniform4fv(where[2],MESH_DATA);GL20.glUniform1i(where[0],filled);
+                        Counters.add(Counters.Key.LOGICAL_DRAWS,filled);Counters.add(Counters.Key.ROWS_SINGLE,filled);long at=Counters.now();
+                        try{if(!skip){HangTrace.draw(mode,filled,1);Counters.add(Counters.Key.NATIVE_DRAWS,1);PassTiming.nativeDraw();
+                            if(run!=null){run.counts.flip();run.bases.flip();run.offsets.flip();GL32.glMultiDrawElementsBaseVertex(mode,run.counts,type,run.offsets,run.bases);}
+                            else{MESH_FIRSTS.flip();MESH_COUNTS.flip();GL14.glMultiDrawArrays(mode,MESH_FIRSTS,MESH_COUNTS);}}}
+                        finally{HangTrace.step("native-return");Counters.elapsed(Counters.Key.DRAW_SUBMIT_NS,at);PassTiming.submit(at);meshStats[2]++;}}
+                    filled=0;if(run!=null)run.clear();MESH_FIRSTS.clear();MESH_COUNTS.clear();}
+            }
+        }
+        GL20.glUniform1i(where[0],0);
+        meshStats[0]++;meshStats[1]+=rows;meshStats[3]+=System.nanoTime()-started;return rows;
+    }
     private static final Map<Long,int[]> MERGE_LOCATIONS=new HashMap<>();
     private static final long[] lookupStats=new long[8];private static long lookupLogged;
     private static int refuse(int reason){lookupStats[reason]++;return -1;}
@@ -126,7 +172,7 @@ public final class Draws{
         if(rows<2)return refuse(4);
         long span=((long)high-low+1)*4;if(span>1<<20)return refuse(6);
         ByteBuffer ids=Buffers.known(a.binding.buffer,a.binding.offset+a.attribute.relative+(long)low*4,(int)span);if(ids==null)return refuse(6);
-        Run run=RUNS.get();run.reset(Math.min(rows,Shaders.MERGE_ROWS));long[] keys=new long[Shaders.MERGE_ROWS];java.nio.IntBuffer table=org.lwjgl.BufferUtils.createIntBuffer(Shaders.MERGE_ROWS*2);
+        Run run=RUNS.get();run.reset(Math.min(rows,Shaders.MERGE_ROWS));long[] keys=LOOKUP_KEYS;java.nio.IntBuffer table=LOOKUP_TABLE;
         // First pass over every chunk: nothing is drawn unless all of them have distinct base vertices.
         for(int pass=0;pass<2;pass++){int filled=0;
             for(int i=0;i<=count;i++){
@@ -172,7 +218,7 @@ public final class Draws{
         int issued=0;int p=prepare();if(Opaque.capture(mode,data,count,stride,indexed)){finish(p,mode);return;}Counters.add(Counters.Key.BATCHES,1);try(InstanceBatch batch=new InstanceBatch()){
             // A run is a stretch of consecutive single-instance rows with one base instance. The program must not read the draw id, which a merged call cannot vary.
             if(Options.BATCH_SURVEY)survey(batch,mode,type,data,count,step,indexed);
-            int merged=Options.MERGE_LOOKUP&&indexed&&mode!=GL11.GL_QUADS?lookup(batch,mode,type,data,count,step):-1;if(merged>=0){issued=merged;return;}
+            int merged=Options.MERGE_LOOKUP&&indexed&&mode!=GL11.GL_QUADS?lookup(batch,mode,type,data,count,step):-1;if(merged<0&&Options.MERGE_MESH&&mode!=GL11.GL_QUADS)merged=lookupMesh(batch,mode,type,data,count,step,indexed);if(merged>=0){issued=merged;return;}
             boolean merge=Options.MERGE_RUNS&&indexed&&mode!=GL11.GL_QUADS&&batch.fixed!=null&&batch.fixed.draw<0;Run run=merge?RUNS.get():null;if(run!=null)run.reset(count);
             for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;issued++;int first=data.getInt(at+8),base=data.getInt(at+(indexed?16:12));
                 if(merge&&instances==1){if(run.length>0&&run.base!=base)flush(run,batch,mode,type);if(run.length==0){run.base=base;run.row=i;}run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),data.getInt(at+12));continue;}

@@ -69,10 +69,20 @@ public final class Shaders {
                 source=source.replace("gl_FragColor","vmcompatFragment").replaceFirst("void\\s+main\\s*\\(","void vmcompatMain(");
                 source+="\nvoid main(){vmcompatMain();float a=vmcompatFragment.a;int f=int(vmcompatAlpha.x);float r=vmcompatAlpha.y;bool pass=f==519||(f==513&&a<r)||(f==514&&a==r)||(f==515&&a<=r)||(f==516&&a>r)||(f==517&&a!=r)||(f==518&&a>=r);if(!pass)discard;}\n";
             }
-        }else{source=compatibility(source,vertex);if(vertex&&Options.MERGE_LOOKUP)source=mergeLookup(source);}
+        }else{source=compatibility(source,vertex);if(vertex&&Options.MERGE_LOOKUP)source=mergeLookup(source);if(vertex&&Options.MERGE_MESH)source=mergeMesh(source);}
         return insertDeclarations(source,declarations);
     }
     static final int MERGE_ROWS=192;
+    static final int MESH_ROWS=64;
+    private static final Pattern MESH_ATTRIBUTES=Pattern.compile("(?m)^[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+vec4\\s+aMesh\\s*;\\s*\\n[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+vec4\\s+aMeshFade\\s*;(\\s*\\n[ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+vec4\\s+aMeshBelow\\s*;)?");
+    /** As mergeLookup, for the three per-mesh vec4 of the surface programs. With vmMeshCount 0 the shader behaves as written. */
+    static String mergeMesh(String source){
+        Matcher attributes=MESH_ATTRIBUTES.matcher(source);if(!attributes.find()||source.contains("vmMeshCount"))return source;
+        Matcher main=MERGE_MAIN.matcher(source);if(!main.find(attributes.end()))return source;
+        boolean below=attributes.group(1)!=null;
+        String helper="\nuniform int vmMeshCount;\nuniform int vmMeshKeys["+MESH_ROWS+"];\nuniform vec4 vmMeshData["+MESH_ROWS*3+"];\nvec4 vmMesh0,vmMesh1,vmMesh2;\nvoid vmMeshResolve(){\n  if(vmMeshCount<=0){vmMesh0=aMesh;vmMesh1=aMeshFade;"+(below?"vmMesh2=aMeshBelow;":"vmMesh2=vec4(0.0);")+"return;}\n  int lo=0,hi=vmMeshCount-1;\n  for(int i=0;i<6;i++){int mid=(lo+hi+1)>>1;if(vmMeshKeys[mid]<=gl_VertexID)lo=mid;else hi=mid-1;}\n  vmMesh0=vmMeshData[lo*3];vmMesh1=vmMeshData[lo*3+1];vmMesh2=vmMeshData[lo*3+2];\n}\n#define aMesh vmMesh0\n#define aMeshFade vmMesh1\n"+(below?"#define aMeshBelow vmMesh2\n":"");
+        return source.substring(0,attributes.end())+helper+source.substring(attributes.end(),main.end())+"vmMeshResolve();"+source.substring(main.end());
+    }
     private static final Pattern MERGE_ATTRIBUTE=Pattern.compile("(?m)^([ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+int\\s+aDraw\\s*;)"),MERGE_MAIN=Pattern.compile("void\\s+main\\s*\\(\\s*(?:void)?\\s*\\)\\s*\\{");
     /** Lets one multi-draw stand for many single-instance rows: with vmMergeCount set, aDraw comes from the row that owns gl_VertexID instead of the instanced attribute. With vmMergeCount 0 the shader behaves as written. */
     static String mergeLookup(String source){
