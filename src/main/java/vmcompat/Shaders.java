@@ -86,6 +86,8 @@ public final class Shaders {
     private static final Pattern MERGE_ATTRIBUTE=Pattern.compile("(?m)^([ \\t]*layout\\s*\\(\\s*location\\s*=\\s*\\d+\\s*\\)\\s*in\\s+int\\s+aDraw\\s*;)"),MERGE_MAIN=Pattern.compile("void\\s+main\\s*\\(\\s*(?:void)?\\s*\\)\\s*\\{");
     /** Lets one multi-draw stand for many single-instance rows: with vmMergeCount set, aDraw comes from the row that owns gl_VertexID instead of the instanced attribute. With vmMergeCount 0 the shader behaves as written. */
     static String mergeLookup(String source){
+        // Far shells only: their rows are whole meshes with their own vertices. Characters and vehicles also have an aDraw but are few, and are left to the per-row path.
+        if(!source.contains("uShellRecords"))return source;
         Matcher attribute=MERGE_ATTRIBUTE.matcher(source);if(!attribute.find()||source.contains("vmMergeCount"))return source;
         Matcher main=MERGE_MAIN.matcher(source);if(!main.find(attribute.end()))return source;
         String helper="\nuniform int vmMergeCount;\nuniform ivec2 vmMergeRows["+MERGE_ROWS+"];\nint vmMergeDraw;\nvoid vmMergeResolve(){\n  if(vmMergeCount<=0){vmMergeDraw=aDraw;return;}\n  int lo=0,hi=vmMergeCount-1;\n  for(int i=0;i<8;i++){int mid=(lo+hi+1)>>1;if(vmMergeRows[mid].x<=gl_VertexID)lo=mid;else hi=mid-1;}\n  vmMergeDraw=vmMergeRows[lo].y;\n}\n#define aDraw vmMergeDraw\n";
