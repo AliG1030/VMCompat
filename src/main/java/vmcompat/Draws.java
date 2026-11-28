@@ -91,11 +91,37 @@ public final class Draws{
     public static void glDrawElementsInstanced(int mode,int count,int type,long at,int instances){glDrawElementsInstancedBaseVertex(mode,count,type,at,instances,0);}
     public static void glDrawElementsInstancedBaseVertex(int mode,int count,int type,long at,int instances,int base){if(Opaque.direct())return;int p=prepare();try{elements(mode,count,type,at,instances,base);}finally{finish(p,mode);}}
     public static void glDrawArraysInstancedBaseInstance(int mode,int first,int count,int instances,int base){if(Opaque.direct())return;int p=prepare();try(InstanceBatch batch=new InstanceBatch()){batch.set(base,0);arrays(mode,first,count,instances);}finally{finish(p,mode);}}
+    private static final class Run{
+        java.nio.IntBuffer counts,bases;org.lwjgl.PointerBuffer offsets;int length,base,row,capacity;
+        void reset(int rows){if(rows>capacity){capacity=Math.max(rows,capacity*2);counts=org.lwjgl.BufferUtils.createIntBuffer(capacity);bases=org.lwjgl.BufferUtils.createIntBuffer(capacity);offsets=org.lwjgl.BufferUtils.createPointerBuffer(capacity);}clear();}
+        void clear(){length=0;counts.clear();bases.clear();offsets.clear();}
+        void add(int count,long offset,int baseVertex){counts.put(count);offsets.put(offset);bases.put(baseVertex);length++;}
+    }
+    private static final ThreadLocal<Run> RUNS=ThreadLocal.withInitial(Run::new);
+    private static long mergedRows,mergedCalls,mergedNs,mergeLogged;
+    private static void flush(Run run,InstanceBatch batch,int mode,int type){
+        if(run.length==0)return;
+        batch.set(run.base,run.row);
+        if(run.length==1){elements(mode,run.counts.get(0),type,run.offsets.get(0),1,run.bases.get(0));run.clear();return;}
+        long started=Counters.now();Counters.add(Counters.Key.LOGICAL_DRAWS,run.length);Counters.add(Counters.Key.ROWS_SINGLE,run.length);
+        try{if(!skip){HangTrace.draw(mode,run.length,1);Counters.add(Counters.Key.NATIVE_DRAWS,1);PassTiming.nativeDraw();run.counts.flip();run.bases.flip();run.offsets.flip();GL32.glMultiDrawElementsBaseVertex(mode,run.counts,type,run.offsets,run.bases);}}
+        finally{HangTrace.step("native-return");Counters.elapsed(Counters.Key.DRAW_SUBMIT_NS,started);PassTiming.submit(started);
+            long now=System.nanoTime();mergedRows+=run.length;mergedCalls++;mergedNs+=now-started;
+            if(now-mergeLogged>20_000_000_000L){if(mergeLogged!=0)Log.info("Merged runs: calls="+mergedCalls+" rows="+mergedRows+" ns/row="+(mergedNs/Math.max(1,mergedRows))+" ns/call="+(mergedNs/Math.max(1,mergedCalls)));mergeLogged=now;mergedRows=mergedCalls=mergedNs=0;}
+            run.clear();}
+    }
     private static void multi(int mode,int type,long offset,int count,int stride,boolean indexed){HangTrace.step("indirect-commands");
         if(count<0)throw new IllegalArgumentException("Negative draw count");if(count==0)return;
         int row=indexed?20:16,step=stride==0?row:stride;if(step<row||step%4!=0)throw new IllegalArgumentException("Indirect stride");
         ByteBuffer data=Buffers.commands(GL40.GL_DRAW_INDIRECT_BUFFER,offset,Math.addExact(Math.multiplyExact(count-1,step),row));
-        int issued=0;int p=prepare();if(Opaque.capture(mode,data,count,stride,indexed)){finish(p,mode);return;}Counters.add(Counters.Key.BATCHES,1);try(InstanceBatch batch=new InstanceBatch()){for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;issued++;int first=data.getInt(at+8),base=data.getInt(at+(indexed?16:12));batch.set(base,i);if(indexed)elements(mode,n,type,Integer.toUnsignedLong(first)*indexBytes(type),instances,data.getInt(at+12));else arrays(mode,first,n,instances);}}
+        int issued=0;int p=prepare();if(Opaque.capture(mode,data,count,stride,indexed)){finish(p,mode);return;}Counters.add(Counters.Key.BATCHES,1);try(InstanceBatch batch=new InstanceBatch()){
+            // A run is a stretch of consecutive single-instance rows with one base instance. The program must not read the draw id, which a merged call cannot vary.
+            boolean merge=Options.MERGE_RUNS&&indexed&&mode!=GL11.GL_QUADS&&batch.fixed!=null&&batch.fixed.draw<0;Run run=merge?RUNS.get():null;if(run!=null)run.reset(count);
+            for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;issued++;int first=data.getInt(at+8),base=data.getInt(at+(indexed?16:12));
+                if(merge&&instances==1){if(run.length>0&&run.base!=base)flush(run,batch,mode,type);if(run.length==0){run.base=base;run.row=i;}run.add(n,Integer.toUnsignedLong(first)*indexBytes(type),data.getInt(at+12));continue;}
+                if(run!=null)flush(run,batch,mode,type);
+                batch.set(base,i);if(indexed)elements(mode,n,type,Integer.toUnsignedLong(first)*indexBytes(type),instances,data.getInt(at+12));else arrays(mode,first,n,instances);}
+            if(run!=null)flush(run,batch,mode,type);}
         finally{Telemetry.indirect(count,issued);finish(p,mode);}
     }
     public static void glMultiDrawArraysIndirect(int mode,long at,int count,int stride){multi(mode,0,at,count,stride,false);}
