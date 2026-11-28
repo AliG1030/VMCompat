@@ -92,13 +92,14 @@ public final class Draws{
     public static void glDrawElementsInstancedBaseVertex(int mode,int count,int type,long at,int instances,int base){if(Opaque.direct())return;int p=prepare();try{elements(mode,count,type,at,instances,base);}finally{finish(p,mode);}}
     public static void glDrawArraysInstancedBaseInstance(int mode,int first,int count,int instances,int base){if(Opaque.direct())return;int p=prepare();try(InstanceBatch batch=new InstanceBatch()){batch.set(base,0);arrays(mode,first,count,instances);}finally{finish(p,mode);}}
     private static final class Survey{long calls,rows,single,multiInstance,duplicateBaseVertex,unsortedBaseVertex,sharedBase,indexCount;int maxRows;String pass="";}
-    private static final Map<String,Survey> SURVEYS=new HashMap<>();private static long surveyLogged;
+    private static final Map<String,Survey> SURVEYS=new HashMap<>();private static final Set<Integer> SURVEYED=new HashSet<>();private static long surveyLogged;
     /** One line per distinct program and instanced layout: what a merged draw would have to reproduce. */
     private static void survey(InstanceBatch batch,int mode,int type,ByteBuffer data,int count,int step,boolean indexed){
         StringBuilder key=new StringBuilder("program=").append(batch.program).append(" mode=").append(mode).append(indexed?" indexed type="+type:" arrays").append(" drawId=").append(batch.fixed!=null&&batch.fixed.draw>=0).append(" baseUniform=").append(batch.fixed!=null&&batch.fixed.base>=0).append(" instanced=[");
-        for(Instanced a:batch.attributes)key.append(a.index).append(':').append(a.attribute.size).append('x').append(a.attribute.type).append(a.attribute.integer?"i":a.attribute.normalized?"n":"").append("@buf").append(a.binding.buffer).append('+').append(a.binding.offset+a.attribute.relative).append("/stride").append(a.binding.stride).append("/div").append(a.binding.divisor).append(' ');
+        Map<Integer,Integer> buffers=new HashMap<>();
+        for(Instanced a:batch.attributes)key.append(a.index).append(':').append(a.attribute.size).append('x').append(a.attribute.type).append(a.attribute.integer?"i":a.attribute.normalized?"n":"").append("+rel").append(a.attribute.relative).append("/stride").append(a.binding.stride).append("/div").append(a.binding.divisor).append("/b").append(buffers.computeIfAbsent(a.binding.buffer,k->buffers.size())).append(' ');
         key.append(']');
-        Survey s=SURVEYS.computeIfAbsent(key.toString(),k->new Survey());s.calls++;s.maxRows=Math.max(s.maxRows,count);
+        Survey s=SURVEYS.computeIfAbsent(key.toString(),k->new Survey());if(s.calls==0&&SURVEYED.add(batch.program))Shaders.dumpProgram(batch.program,"survey");s.calls++;s.maxRows=Math.max(s.maxRows,count);
         if(s.pass.isEmpty())for(StackTraceElement e:Thread.currentThread().getStackTrace())if(e.getClassName().startsWith("viewpoint.render.")&&e.getClassName().endsWith("Pass")){s.pass=e.getClassName().substring(17)+"."+e.getMethodName();break;}
         Set<Integer> vertices=new HashSet<>(),bases=new HashSet<>();int last=Integer.MIN_VALUE;
         for(int i=0;i<count;i++){int at=i*step,n=data.getInt(at),instances=data.getInt(at+4);if(n==0||instances==0)continue;s.rows++;s.indexCount+=n;if(instances==1)s.single++;else s.multiInstance++;
@@ -106,7 +107,7 @@ public final class Draws{
             if(!vertices.add(baseVertex))s.duplicateBaseVertex++;if(baseVertex<last)s.unsortedBaseVertex++;last=baseVertex;if(!bases.add(base))s.sharedBase++;}
         long now=System.nanoTime();if(surveyLogged==0)surveyLogged=now;
         if(now-surveyLogged>30_000_000_000L){surveyLogged=now;
-            SURVEYS.entrySet().stream().sorted((x,y)->Long.compare(y.getValue().rows,x.getValue().rows)).limit(16).forEach(e->{Survey v=e.getValue();Log.info("Batch survey: pass="+v.pass+" calls="+v.calls+" rows="+v.rows+" maxRows="+v.maxRows+" single="+v.single+" multiInstance="+v.multiInstance+" duplicateBaseVertex="+v.duplicateBaseVertex+" unsortedBaseVertex="+v.unsortedBaseVertex+" sharedBase="+v.sharedBase+" indices/row="+(v.indexCount/Math.max(1,v.rows))+" "+e.getKey());});
+            SURVEYS.entrySet().stream().sorted((x,y)->Long.compare(y.getValue().rows,x.getValue().rows)).limit(40).forEach(e->{Survey v=e.getValue();Log.info("Batch survey: pass="+v.pass+" calls="+v.calls+" rows="+v.rows+" maxRows="+v.maxRows+" single="+v.single+" multiInstance="+v.multiInstance+" duplicateBaseVertex="+v.duplicateBaseVertex+" unsortedBaseVertex="+v.unsortedBaseVertex+" sharedBase="+v.sharedBase+" indices/row="+(v.indexCount/Math.max(1,v.rows))+" "+e.getKey());});
             SURVEYS.clear();}
     }
     private static final class Run{

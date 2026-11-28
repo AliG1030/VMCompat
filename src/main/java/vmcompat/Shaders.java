@@ -92,6 +92,13 @@ public final class Shaders {
     }
     static String insertDeclarations(String source,String declarations){int version=source.indexOf("#version"),newline=source.indexOf('\n',version);Matcher extensions=Pattern.compile("(?m)^\\s*#extension[^\\n]*\\n").matcher(source);while(extensions.find())newline=Math.max(newline,extensions.end()-1);if(newline<0)return source+"\n"+declarations;return source.substring(0,newline+1)+declarations+source.substring(newline+1);}
     public static void glAttachShader(int program,int shader){GEOMETRY.put(program,GEOMETRY.getOrDefault(program,false)||GL20.glGetShaderi(shader,GL20.GL_SHADER_TYPE)==GL32.GL_GEOMETRY_SHADER);ATTACHED.computeIfAbsent(program,k->new ArrayList<>()).add(shader);GL20.glAttachShader(program,shader);}
+    /** Diagnostic: keeps the sources a linked program was built from. */
+    static void dumpProgram(int program,String step){
+        Map<Integer,String> sources=new LinkedHashMap<>();for(int shader:ATTACHED.getOrDefault(program,List.of()))if(SOURCES.containsKey(shader))sources.put(shader,SOURCES.get(shader));
+        try{Path dir=Log.ROOT.resolve("shader-failures");Files.createDirectories(dir);
+            for(var e:sources.entrySet())Files.writeString(dir.resolve(step+"-"+program+(VERTICES.getOrDefault(e.getKey(),true)?"-vertex-":"-fragment-")+e.getKey()+".glsl"),e.getValue());
+        }catch(Exception e){Log.failure("save program sources",e);}
+    }
     /** With shaderErrorDumps=true, keeps the sources of a program whose link failed, one file per stage. */
     private static void dumpLink(int program,String step,Map<Integer,String> sources,String log){
         try{if(!Boolean.parseBoolean(Options.value("shaderErrorDumps","false")))return;
