@@ -19,9 +19,19 @@ public final class Transformer implements ClassFileTransformer{
     }
     public static boolean handles(String name,String descriptor){return CALLS.containsKey(name+descriptor);}
     public byte[] transform(ClassLoader loader,String name,Class<?> redef,ProtectionDomain domain,byte[] bytes){
-        if(name==null||!(OldPointCompat.TARGET.equals(name)||name.startsWith("zombie/")||name.startsWith("viewpoint/")||name.startsWith("org/lwjglx/")||name.startsWith("imgui/gl3/")||ImguiBootstrap.OWNED.equals(name)))return null;
+        if(name==null)return null;
+        boolean named=OldPointCompat.TARGET.equals(name)||name.startsWith("zombie/")||name.startsWith("viewpoint/")||name.startsWith("org/lwjglx/")||name.startsWith("imgui/gl3/")||ImguiBootstrap.OWNED.equals(name);
+        if(!named&&!(Options.MOD_CODE&&modCode(name,bytes)))return null;
         if(!WorkshopBootstrap.inScope(loader))return null;
         try(ClassFileSupport.Scope scope=ClassFileSupport.resources(loader)){byte[] result=rewrite(name,bytes);StartupTransforms.applied(loader,name);if(java.util.Set.of("imgui/gl3/ImGuiImplGl3",ImguiBootstrap.OWNED,"viewpoint/platform/ImGuiFrame","zombie/core/rendering/RenderList$ArrayTexture").contains(name))Log.info("Startup compatibility transformed: "+name+" / redefine="+(redef!=null));return result;}catch(Throwable error){Log.failure("Cannot transform "+name,error);return new byte[]{0};}
+    }
+    private static final String[] NOT_MOD={"java/","javax/","jdk/","sun/","com/sun/","org/lwjgl/","vmcompat/","io/pzstorm/storm/core/","io/pzstorm/storm/StormBootstrapper","kotlin/","org/objectweb/","net/bytebuddy/","com/google/","org/slf4j/","ch/qos/"};
+    private static final byte[] GL_OWNER="org/lwjgl/opengl/".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+    /** Mod Java parts loaded by the game's loader that call OpenGL. Only the GL call rewrites apply to them. */
+    static boolean modCode(String name,byte[] bytes){
+        for(String p:NOT_MOD)if(name.startsWith(p))return false;
+        outer:for(int i=0,n=bytes.length-GL_OWNER.length;i<=n;i++){for(int k=0;k<GL_OWNER.length;k++)if(bytes[i+k]!=GL_OWNER[k])continue outer;return true;}
+        return false;
     }
     public static byte[] rewrite(String name,byte[] bytes){if(OldPointCompat.TARGET.equals(name))return OldPointCompat.rewrite(bytes);
         bytes=ImguiBootstrap.rewrite(name,bytes);if(name.startsWith("imgui/gl3/")&&ImguiBootstrap.NATIVE)return DiagnosticTransform.rewrite(name,bytes);bytes=PoseTransform.rewrite(name,FarTransform.rewrite(name,bytes));
